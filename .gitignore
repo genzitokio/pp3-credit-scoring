@@ -1,0 +1,20 @@
+# Data and local caches
+data/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# Temporary / OS files
+.DS_Store
+*.tmp
+catboost_info/
+tmp/
+
+# Keep small reproducible artifacts and rendered deliverables
+!artifacts/
+!figures/
+!docs/
