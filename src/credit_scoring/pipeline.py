@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import joblib
 import numpy as np
 import pandas as pd
 
@@ -33,6 +34,105 @@ from credit_scoring.train import (
     reliability_bins,
     train_models,
 )
+
+def _select_demo_presets(
+    df_test: pd.DataFrame,
+    y_test: np.ndarray,
+    pd_test: np.ndarray,
+    opt_thr: float,
+) -> list[dict[str, Any]]:
+    """Pick 3 deterministic, depersonalized real active test profiles (low, borderline, high risk)."""
+    specs = [
+        (
+            "low_risk",
+            "Надежный клиент (PD ~ 8%)",
+            (pd_test >= 0.06)
+            & (pd_test <= 0.11)
+            & (y_test == 0)
+            & (df_test["PAY_0"] <= 0)
+            & (df_test["BILL_AMT1"] > 10_000)
+            & (df_test["PAY_AMT1"] >= 5_000)
+            & (df_test["EDUCATION"].isin([1, 2])),
+            0.08,
+        ),
+        (
+            "borderline",
+            "Пограничный клиент (PD ~ 34%)",
+            (pd_test > opt_thr + 0.06)
+            & (pd_test < 0.45)
+            & (df_test["PAY_0"] >= 1)
+            & (df_test["BILL_AMT1"] > 10_000),
+            0.34,
+        ),
+        (
+            "high_risk",
+            "Высокий риск (PD ~ 75%)",
+            (pd_test >= 0.68)
+            & (pd_test <= 0.85)
+            & (y_test == 1)
+            & (df_test["PAY_0"] >= 2)
+            & (df_test["BILL_AMT1"] > 10_000),
+            0.75,
+        ),
+    ]
+    presets: list[dict[str, Any]] = []
+    for pid, title, mask, target_pd in specs:
+        idxs = np.where(mask)[0]
+        if len(idxs) == 0:
+            idx = int(np.argmin(np.abs(pd_test - target_pd)))
+        else:
+            idx = int(idxs[np.argmin(np.abs(pd_test[idxs] - target_pd))])
+        row = df_test.iloc[idx]
+        feats = {col: (int(row[col]) if col in {"SEX", "EDUCATION", "MARRIAGE", "AGE", "PAY_0", "PAY_2", "PAY_3", "PAY_4", "PAY_5", "PAY_6"} else float(row[col])) for col in RAW_FEATURES}
+        presets.append(
+            {
+                "id": pid,
+                "title": title,
+                "test_row_index": idx,
+                "actual_default": int(y_test[idx]),
+                "reference_pd": round(float(pd_test[idx]), 6),
+                "features": feats,
+            }
+        )
+    return presets
+
+
+def _compute_failure_analysis(
+    df_test: pd.DataFrame,
+    y_test: np.ndarray,
+    pd_test: np.ndarray,
+    ead_test: np.ndarray,
+    opt_thr: float,
+    econ: EconomicsConfig,
+) -> dict[str, Any]:
+    """Summarize confusion matrix and failure modes at the optimal threshold on test."""
+    declined = pd_test > opt_thr
+    approved = ~declined
+    tp = int(np.sum((y_test == 1) & declined))  # defaults correctly rejected
+    fn = int(np.sum((y_test == 1) & approved))  # defaults missed (approved)
+    fp = int(np.sum((y_test == 0) & declined))  # good clients rejected
+    tn = int(np.sum((y_test == 0) & approved))  # good clients approved
+
+    fn_mask = (y_test == 1) & approved
+    fp_mask = (y_test == 0) & declined
+    fn_loss = float(np.sum(econ.lgd * ead_test[fn_mask]))
+    fp_missed_margin = float(np.sum(econ.margin_rate * ead_test[fp_mask]))
+
+    return {
+        "threshold": float(opt_thr),
+        "tp_defaults_blocked": tp,
+        "fn_defaults_approved": fn,
+        "fp_good_declined": fp,
+        "tn_good_approved": tn,
+        "default_recall_blocked": float(tp / max(tp + fn, 1)),
+        "default_precision_declined": float(tp / max(tp + fp, 1)),
+        "fn_total_loss_ntd": fn_loss,
+        "fp_missed_margin_ntd": fp_missed_margin,
+        "fn_share_without_recent_delay": float(np.mean(df_test.loc[fn_mask, "PAY_0"] <= 0)) if fn > 0 else 0.0,
+        "fn_mean_pd": float(np.mean(pd_test[fn_mask])) if fn > 0 else 0.0,
+        "fp_mean_pd": float(np.mean(pd_test[fp_mask])) if fp > 0 else 0.0,
+    }
+
 
 def _compute_segment_analysis(
     df_test: pd.DataFrame,
@@ -150,6 +250,8 @@ def run_pipeline(
     )
 
     segments = _compute_segment_analysis(df_test, splits.y_test, pd_test_win, ead_test, opt_thr, econ)
+    failure_analysis = _compute_failure_analysis(df_test, splits.y_test, pd_test_win, ead_test, opt_thr, econ)
+    demo_presets = _select_demo_presets(df_test, splits.y_test, pd_test_win, opt_thr)
 
     # SHAP on LightGBM (exact TreeExplainer)
     shap_values, X_shap_sub, shap_top = compute_shap_values(
@@ -248,7 +350,9 @@ def run_pipeline(
             ),
             "lgd_sensitivity": sens_rows,
             "segments": segments,
+            "failure_analysis": failure_analysis,
         },
+        "demo_presets": demo_presets,
         "shap": {
             "model_explained": "lightgbm",
             "n_samples": int(len(X_shap_sub)),
@@ -275,6 +379,30 @@ def run_pipeline(
         feature_values=X_shap_num.to_numpy(dtype=np.float32),
         feature_names=np.array(list(X_shap_num.columns), dtype=object),
     )
+
+    # Persist production model bundle for FastAPI MVP serving
+    bundle_payload = {
+        "winner_model": winner_model,
+        "winner_calibrator": winner_cal,
+        "models": {
+            "lightgbm": train_out["models"]["lightgbm"],
+            "catboost": train_out["models"]["catboost"],
+        },
+        "calibrator": cal_out[winner_model]["calibrators"][winner_cal],
+        "optimal_threshold_val": float(opt_thr),
+        "economics": econ.to_dict(),
+        "demo_presets": demo_presets,
+        "test_summary": {
+            "roc_auc": float(models_summary[winner_model]["test_best_cal"]["roc_auc"]),
+            "pr_auc": float(models_summary[winner_model]["test_best_cal"]["pr_auc"]),
+            "gini": float(models_summary[winner_model]["test_best_cal"]["gini"]),
+            "ks": float(models_summary[winner_model]["test_best_cal"]["ks"]),
+            "log_loss": float(models_summary[winner_model]["test_best_cal"]["log_loss"]),
+            "ece": float(models_summary[winner_model]["test_best_cal"]["ece"]),
+            "gain_vs_05_test": float(metrics_payload["business"]["gain_vs_05_test"]),
+        },
+    }
+    joblib.dump(bundle_payload, artifacts_dir / "model_bundle.joblib", compress=3)
 
     return metrics_payload
 

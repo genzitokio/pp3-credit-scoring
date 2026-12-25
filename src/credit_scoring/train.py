@@ -308,6 +308,11 @@ def calibrate_all_models(
             "test_metrics": test_metrics,
             "val_oof_preds": oof_preds,
             "test_preds": test_cal,
+            "calibrators": {
+                "raw": None,
+                "platt": platt_full,
+                "isotonic": iso_full,
+            },
         }
     return results
 

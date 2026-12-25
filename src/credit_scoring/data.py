@@ -180,7 +180,8 @@ def clean_dataset(df: pd.DataFrame) -> pd.DataFrame:
     # UCI documentation: MARRIAGE 1=married, 2=single, 3=others; 0 undocumented
     cleaned["MARRIAGE"] = cleaned["MARRIAGE"].astype(int).replace({0: 3})
     cleaned["SEX"] = cleaned["SEX"].astype(int)
-    cleaned[TARGET_COL] = cleaned[TARGET_COL].astype(int)
+    if TARGET_COL in cleaned.columns:
+        cleaned[TARGET_COL] = cleaned[TARGET_COL].astype(int)
     return cleaned
 
 

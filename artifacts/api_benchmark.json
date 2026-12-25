@@ -1,0 +1,63 @@
+{
+  "single_no_shap": {
+    "n_requests": 100,
+    "mean_ms": 31.67,
+    "p50_ms": 29.51,
+    "p95_ms": 45.19,
+    "p99_ms": 55.66,
+    "throughput_rps": 31.6
+  },
+  "single_with_shap": {
+    "n_requests": 100,
+    "mean_ms": 39.6,
+    "p50_ms": 38.89,
+    "p95_ms": 52.2,
+    "p99_ms": 57.89,
+    "throughput_rps": 25.3
+  },
+  "batch_1000_csv": {
+    "n_rows": 1000,
+    "elapsed_ms": 36.07,
+    "rows_per_sec": 27725.5,
+    "approval_rate": 0.718,
+    "expected_profit_opt": 8329660.85,
+    "expected_gain_vs_naive_05": 685380.22
+  },
+  "footprint": {
+    "bundle_size_mb": 0.56,
+    "peak_rss_mb": 392.2
+  },
+  "parity": {
+    "max_preset_vs_pipeline_diff": 0.0,
+    "max_single_vs_batch_diff": 0.0
+  },
+  "preset_checks": [
+    {
+      "id": "low_risk",
+      "title": "Надежный клиент (PD ~ 8%)",
+      "pd_calibrated": 0.07992,
+      "decision": "APPROVE",
+      "naive_05_decision": "APPROVE",
+      "expected_profit_if_approved": 25852.19,
+      "top_factor": "Макс. просрочка (6 мес.)"
+    },
+    {
+      "id": "borderline",
+      "title": "Пограничный клиент (PD ~ 34%)",
+      "pd_calibrated": 0.340705,
+      "decision": "DECLINE",
+      "naive_05_decision": "APPROVE",
+      "expected_profit_if_approved": -1088.46,
+      "top_factor": "Макс. просрочка (6 мес.)"
+    },
+    {
+      "id": "high_risk",
+      "title": "Высокий риск (PD ~ 75%)",
+      "pd_calibrated": 0.749972,
+      "decision": "DECLINE",
+      "naive_05_decision": "DECLINE",
+      "expected_profit_if_approved": -27998.41,
+      "top_factor": "Макс. просрочка (6 мес.)"
+    }
+  ]
+}
